@@ -384,46 +384,115 @@ def write_outputs(results: dict, status: dict, generated: str):
         encoding="utf-8",
     )
 
-    lines = [
-        "# Weekly food offers - Kaufland, Lidl, Fantastico, Billa, eBag (Sofia)",
-        "",
+    header = [
         f"Generated: {generated} (Europe/Sofia)",
-        "",
-        "## Status",
+        "Status: " + "; ".join(f"{s}: {st}" for s, st in status.items()),
+        "Format: name | price (old price) | unit | valid from - to | note",
     ]
-    for store, st in status.items():
-        lines.append(f"- {store}: {st}")
-    lines.append("")
-    lines.append("Format: name | price (old price) | unit | valid from - to | note")
 
+    all_lines = ["# Weekly food offers - Kaufland, Lidl, Fantastico, Billa, eBag (Sofia)", ""] + header
+    store_pages = []
     for store, offers in results.items():
-        if store == "Kaufland":
-            offers = [o for o in offers if kaufland_is_food(o)]
-        elif store == "eBag":
-            offers = [o for o in offers if ebag_is_food(o)]
-        lines += ["", f"## {store} ({len(offers)} offers)"]
-        by_cat: dict[str, list] = {}
-        for o in offers:
-            by_cat.setdefault(o["category"] or "Брошура", []).append(o)
-        for cat, items in by_cat.items():
-            lines += ["", f"### {cat}"]
-            for o in sorted(items, key=lambda x: x["name"]):
-                parts = [o["name"], fmt_price(o), o.get("unit") or "",
-                         f"{o.get('valid_from') or '?'} - {o.get('valid_to') or '?'}"]
-                if o.get("note"):
-                    parts.append(o["note"])
-                lines.append("- " + " | ".join(parts))
-    (DOCS / "food.md").write_text("\n".join(lines) + "\n", encoding="utf-8")
+        body = store_food_lines(store, offers)
+        all_lines += [""] + body
+        slug = store.lower()
+        page_lines = [f"# {store} - food offers", ""] + header + [""] + body
+        _write_text_page(DOCS / f"food-{slug}.html", f"{store} food offers", page_lines)
+        store_pages.append((store, f"food-{slug}.html", status.get(store, "")))
+    (DOCS / "food.md").write_text("\n".join(all_lines) + "\n", encoding="utf-8")
 
-    rows = "".join(f"<li>{html.escape(k)}: {html.escape(v)}</li>" for k, v in status.items())
+    rows = "".join(
+        f"<li><a href='{href}'>{html.escape(store)}</a>: {html.escape(st)}</li>"
+        for store, href, st in store_pages
+    )
     (DOCS / "index.html").write_text(
         "<!doctype html><meta charset='utf-8'><title>Grocery offers</title>"
         "<h1>Weekly grocery offers</h1>"
-        f"<p>Last run: {html.escape(generated)}</p><ul>{rows}</ul>"
-        "<p><a href='food.md'>food.md</a> &middot; <a href='offers.json'>offers.json</a></p>",
+        f"<p>Last run: {html.escape(generated)} (Europe/Sofia)</p>"
+        f"<p>Food offers per store:</p><ul>{rows}</ul>"
+        "<p>All stores in one file: <a href='food.md'>food.md</a> &middot; "
+        "raw data: <a href='offers.json'>offers.json</a></p>",
         encoding="utf-8",
     )
     (DOCS / ".nojekyll").write_text("", encoding="utf-8")
+
+
+# Non-food words for stores whose offers have no usable category (Fantastico, Billa) - case-insensitive.
+NON_FOOD = re.compile(
+    r"препарат|почистващ|перилен|прах за пране|омекотител|капсули за пране|таблетки за съдомиялна|"
+    r"шампоан|балсам за коса|душ гел|сапун|паста за зъби|четка за зъби|дезодорант|крем за|лосион|"
+    r"превръзки|тампони|пелени|мокри кърпи|тоалетна хартия|кухненска ролка|салфетки|торби|фолио|"
+    r"храна за кучета|храна за котки|за котки|за кучета|котешка|кучешка|"
+    r"бира|вино|водка|уиски|ракия|джин|ром |ликьор|шампанско|пенливо|"
+    r"напитка|газирана|енергийна|кола |сок |нектар|вода |минерална|"
+    r"шоколад|бонбони|вафла|бисквити|чипс|снакс|желирани|дъвки|кроасан с какао|"
+    r"кафе|капсули|чай |"
+    r"батерии|свещ|играчка|чорапи|гирлянд|играчки",
+    re.IGNORECASE,
+)
+
+
+def is_food(store: str, o: dict) -> bool:
+    if store == "Kaufland" and not kaufland_is_food(o):
+        return False
+    if store == "eBag" and not ebag_is_food(o):
+        return False
+    return not NON_FOOD.search(f" {o['name']} ")
+
+
+def store_food_lines(store: str, offers: list[dict]) -> list[str]:
+    offers = [o for o in offers if is_food(store, o)]
+    if store == "Fantastico":
+        offers = merge_fantastico_zones(offers)
+    lines = [f"## {store} ({len(offers)} food offers)"]
+    by_cat: dict[str, list] = {}
+    for o in offers:
+        by_cat.setdefault(o["category"] or "Брошура", []).append(o)
+    for cat, items in by_cat.items():
+        lines += ["", f"### {cat}"]
+        for o in sorted(items, key=lambda x: x["name"]):
+            parts = [o["name"], fmt_price(o), o.get("unit") or "",
+                     f"{o.get('valid_from') or '?'} - {o.get('valid_to') or '?'}"]
+            if o.get("note"):
+                parts.append(o["note"])
+            lines.append("- " + " | ".join(parts))
+    return lines
+
+
+def merge_fantastico_zones(offers: list[dict]) -> list[dict]:
+    """Fantastico lists each product once per price zone. Merge into one line per product."""
+    merged: dict[tuple, dict] = {}
+    for o in offers:
+        key = (o["name"], o["valid_from"], o["valid_to"])
+        zone = (o.get("note") or "").replace("зона: ", "") or "?"
+        if key not in merged:
+            m = dict(o)
+            m["_zones"] = {}
+            merged[key] = m
+        merged[key]["_zones"][zone] = (o["price_eur"], o.get("old_price_eur"))
+    out = []
+    for m in merged.values():
+        zones = m.pop("_zones")
+        prices = {p for p, _ in zones.values()}
+        if len(prices) == 1:
+            m["note"] = "същата цена във всички зони" if len(zones) > 1 else f"зона: {next(iter(zones))}"
+        else:
+            m["note"] = "по зони: " + ", ".join(f"{z} {p:.2f} €" for z, (p, _) in sorted(zones.items()))
+            red = zones.get("Червен")
+            if red:
+                m["price_eur"], m["old_price_eur"] = red
+        out.append(m)
+    return out
+
+
+def _write_text_page(path: Path, title: str, lines: list[str]):
+    path.write_text(
+        "<!doctype html><html lang='bg'><meta charset='utf-8'>"
+        f"<title>{html.escape(title)}</title><body><pre>"
+        + html.escape("\n".join(lines))
+        + "</pre></body></html>\n",
+        encoding="utf-8",
+    )
 
 
 def main() -> int:
