@@ -104,22 +104,41 @@ def collect_kaufland() -> list[dict]:
                     title = o.get("title", "")
                     subtitle = (o.get("subtitle") or "").replace("\n", " ")
                     name = f"{title} {subtitle}".strip()
-                    old = o.get("formattedOldPrice")
-                    try:
-                        old_val = float(old.replace("€", "").replace(",", ".").strip()) if old else None
-                    except ValueError:
-                        old_val = None
+                    price = o.get("price")
+                    old_val = _eur(o.get("formattedOldPrice"))
+                    card_price = _eur(o.get("loyaltyFormattedPrice"))
                     note = None
-                    if o.get("loyaltyDiscount"):
+                    if price is None and card_price is not None:
+                        # Card-only offer: the normal price fields are empty, the card price is the offer.
+                        price = card_price
+                        old_val = _eur(o.get("loyaltyFormattedOldPrice"))
+                        note = "само с Kaufland Card"
+                    elif card_price is not None and card_price != price:
+                        note = f"с Kaufland Card: {card_price:.2f} €"
+                    elif o.get("loyaltyDiscount"):
                         note = f"Kaufland Card: -{o['loyaltyDiscount']}%"
+                    deal = " ".join((o.get("detailTitle") or "").split())
+                    if re.search(r"ВЗЕМИ|\+1|БЕЗПЛАТНО", deal, re.IGNORECASE):
+                        note = f"{note}, {deal}" if note else deal
+                    if price is None:
+                        continue
                     out.append(offer(
-                        "Kaufland", cat_name, name, o.get("price"), old_val, o.get("unit"),
+                        "Kaufland", cat_name, name, price, old_val, o.get("unit"),
                         o.get("dateFrom"), o.get("dateTo"),
                         note=note,
                     ))
     if not out:
         raise RuntimeError("no Kaufland offers found - page layout may have changed")
     return out
+
+
+def _eur(s) -> float | None:
+    if s is None:
+        return None
+    try:
+        return float(str(s).replace("€", "").replace(",", ".").strip())
+    except ValueError:
+        return None
 
 
 def kaufland_is_food(o: dict) -> bool:
@@ -427,12 +446,19 @@ NON_FOOD = re.compile(
     r"напитка|газирана|енергийна|кола |сок |нектар|вода |минерална|"
     r"шоколад|бонбони|вафла|бисквити|чипс|снакс|желирани|дъвки|кроасан с какао|"
     r"кафе|капсули|чай |"
-    r"батерии|свещ|играчка|чорапи|гирлянд|играчки",
+    r"батерии|свещ|играчка|чорапи|гирлянд|играчки|"
+    # baby/infant products and accessories (the family's children are 5 and 7)
+    r"биберон|шише |лъжичка|дозатор|залъгалка|тоалетно мляко|мляко за след слънце|"
+    r"адаптирано мляко|преходно|nan \d|\d+м\+|пюре hipp|пюре bebivita|пюре bionino|пюре gerber|"
+    r"пюре bebelan|пюре бебелан|bebivita|bionino|gerber|bebelan|бебелан|hipp|organix|"
+    r"за гризачи|сено |животни",
     re.IGNORECASE,
 )
 
 
 def is_food(store: str, o: dict) -> bool:
+    if not isinstance(o.get("price_eur"), (int, float)):
+        return False
     if store == "Kaufland" and not kaufland_is_food(o):
         return False
     if store == "eBag" and not ebag_is_food(o):
