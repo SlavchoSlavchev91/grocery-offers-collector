@@ -1,4 +1,6 @@
-"""Collect weekly supermarket offers from Kaufland, Lidl, Fantastico, Billa and eBag (Bulgaria).
+"""Collect weekly supermarket offers from Kaufland, Lidl, Fantastico and eBag (Bulgaria).
+
+Billa was removed: its text brochure site (ssbbilla.site) disallows all automated access in robots.txt.
 
 Writes:
   docs/offers.json  - every offer found, all stores, machine-readable
@@ -280,50 +282,6 @@ def collect_fantastico() -> list[dict]:
     return out
 
 
-# --------------------------------------------------------------------------- Billa
-
-BILLA_BASE = "https://ssbbilla.site"  # Billa's official text brochure (for visually impaired readers)
-BILLA_PAGES = ["/catalog/sedmichna-broshura", "/catalog/predstoyashta-broshura"]  # current + upcoming
-BILLA_VALID = re.compile(r"от\s+\S+\s+(\d{2})\.(\d{2})\.?\s*(?:(\d{4}))?.{0,5}?до\s+\S+\s+(\d{2})\.(\d{2})\.(\d{4})")
-PRICE_NUM = re.compile(r"^\d+(?:[.,]\d+)?$")
-
-
-def collect_billa() -> list[dict]:
-    out: list[dict] = []
-    errors = []
-    for path in BILLA_PAGES:
-        try:
-            page = get(BILLA_BASE + path)
-        except Exception as e:  # noqa: BLE001
-            errors.append(f"{path}: {e}")
-            continue
-        soup = BeautifulSoup(page, "html.parser")
-        text = " ".join(soup.get_text(" ").split())
-        vf = vt = None
-        m = BILLA_VALID.search(text)
-        if m:
-            d1, m1, y1, d2, m2, y2 = m.groups()
-            vf, vt = f"{y1 or y2}-{m1}-{d1}", f"{y2}-{m2}-{d2}"
-        label = "Текуща брошура" if "sedmichna" in path else "Предстояща брошура"
-        for prod in soup.select("div.product"):
-            name_el = prod.select_one(".actualProduct")
-            if not name_el:
-                continue
-            name = " ".join(name_el.get_text(" ").split())
-            nums = [_num(s.get_text()) for s in prod.select("span.price") if PRICE_NUM.match(s.get_text().strip())]
-            nums = [n for n in nums if n is not None]
-            if not name or not nums:
-                continue
-            new = nums[-1]
-            old = nums[0] if len(nums) >= 2 and nums[0] != new else None
-            note = "само с Billa Card" if "billa card" in name.lower() else None
-            out.append(offer("Billa", f"{label} {vf} - {vt}", name, new, old, None, vf, vt,
-                             note=note, url=BILLA_BASE + path))
-    if not out:
-        raise RuntimeError("no Billa offers parsed. " + "; ".join(errors))
-    return out
-
-
 # --------------------------------------------------------------------------- eBag
 
 EBAG_URL = "https://ebag.bg/categories/offers-products/json?mode=promo&page={page}"
@@ -409,7 +367,7 @@ def write_outputs(results: dict, status: dict, generated: str):
         "Format: name | price (old price) | unit | valid from - to | note",
     ]
 
-    all_lines = ["# Weekly food offers - Kaufland, Lidl, Fantastico, Billa, eBag (Sofia)", ""] + header
+    all_lines = ["# Weekly food offers - Kaufland, Lidl, Fantastico, eBag (Sofia)", ""] + header
     store_pages = []
     for store, offers in results.items():
         body = store_food_lines(store, offers)
@@ -419,6 +377,11 @@ def write_outputs(results: dict, status: dict, generated: str):
         _write_text_page(DOCS / f"food-{slug}.html", f"{store} food offers", page_lines)
         store_pages.append((store, f"food-{slug}.html", status.get(store, "")))
     (DOCS / "food.md").write_text("\n".join(all_lines) + "\n", encoding="utf-8")
+    # Remove pages of stores that are no longer collected (e.g. food-billa.html).
+    keep = {href for _, href, _ in store_pages}
+    for old in DOCS.glob("food-*.html"):
+        if old.name not in keep:
+            old.unlink()
 
     rows = "".join(
         f"<li><a href='{href}'>{html.escape(store)}</a>: {html.escape(st)}</li>"
@@ -436,7 +399,7 @@ def write_outputs(results: dict, status: dict, generated: str):
     (DOCS / ".nojekyll").write_text("", encoding="utf-8")
 
 
-# Non-food words for stores whose offers have no usable category (Fantastico, Billa) - case-insensitive.
+# Non-food words for stores whose offers have no usable category (Fantastico) - case-insensitive.
 NON_FOOD = re.compile(
     r"препарат|почистващ|перилен|прах за пране|омекотител|капсули за пране|таблетки за съдомиялна|"
     r"шампоан|балсам за коса|душ гел|сапун|паста за зъби|четка за зъби|дезодорант|крем за|лосион|"
@@ -527,7 +490,6 @@ def main() -> int:
         "Kaufland": collect_kaufland,
         "Lidl": collect_lidl,
         "Fantastico": collect_fantastico,
-        "Billa": collect_billa,
         "eBag": collect_ebag,
     }
     results, status = {}, {}
