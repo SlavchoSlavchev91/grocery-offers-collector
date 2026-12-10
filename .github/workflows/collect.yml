@@ -3,8 +3,8 @@ name: Collect grocery offers
 on:
   schedule:
     # Times are UTC. Sofia is UTC+2 in winter, UTC+3 in summer.
-    - cron: "17 16 * * 5"   # Friday ~18:17 Sofia (main run)
-    - cron: "17 1 * * 6"    # Saturday ~03:17 Sofia (backup, in case Friday's run is late or fails)
+    - cron: "17 16 * * 0"   # Sunday ~18:17 Sofia (main run)
+    - cron: "17 1 * * 1"    # Monday ~03:17 Sofia (backup, before the 06:43 menu)
   workflow_dispatch: {}     # "Run workflow" button for manual runs
 
 permissions:
